@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -156,7 +157,8 @@ func matchRedirectURI(rawurl string, client fosite.Client) (*url.URL, error) {
 	return redirectURI, nil
 }
 
-// matchExactOrLoopbackRedirectURI requires exact string equality, allowing only RFC 8252 ephemeral port differences for HTTP loopback IP redirects
+// matchExactOrLoopbackRedirectURI requires exact string equality, allowing only RFC 8252 ephemeral port differences for HTTP loopback redirects
+// The loopback host itself must still match literally, so a localhost registration never admits an IP literal callback or the reverse
 func matchExactOrLoopbackRedirectURI(registered []string, rawurl string) *url.URL {
 	if rawurl == "" {
 		// Preserve RFC 6749 single-callback omission for plain OAuth requests; Fosite enforces OIDC's stricter requirement earlier
@@ -210,13 +212,14 @@ func canonicalizeScheme(raw string) string {
 	return strings.ToLower(raw[:schemeEnd]) + raw[schemeEnd:]
 }
 
-// stripLoopbackPort removes only the optional :port component from an HTTP loopback IP URI while preserving all other raw bytes
+// stripLoopbackPort removes only the optional :port component from an HTTP loopback URI while preserving all other raw bytes
+// Lowercase localhost counts as loopback alongside the IP literals because native clients such as Claude Code publish portless http://localhost callbacks in their client metadata and listen on an ephemeral port
 func stripLoopbackPort(raw string, parsed *url.URL) (string, bool) {
 	if !strings.EqualFold(parsed.Scheme, "http") {
 		return "", false
 	}
 	host := parsed.Hostname()
-	if host != "127.0.0.1" && host != "::1" {
+	if host != "127.0.0.1" && host != "::1" && host != "localhost" {
 		return "", false
 	}
 	schemeEnd := strings.Index(raw, "://")
@@ -231,6 +234,10 @@ func stripLoopbackPort(raw string, parsed *url.URL) (string, bool) {
 	}
 	authority := rest[:authEnd]
 	if port := parsed.Port(); port != "" {
+		// Only a canonical TCP port may vary, so zero, out-of-range and zero-padded ports never alias a registered callback
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || port[0] == '0' {
+			return "", false
+		}
 		suffix := ":" + port
 		if !strings.HasSuffix(authority, suffix) {
 			return "", false
